@@ -10,7 +10,13 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: GitHub moved `latest` to Ubuntu 26.04, whose
+    # setup-python can no longer provide Python 3.9 ("version '3.9' ... was not
+    # found for Ubuntu 26.04"), so every run failed at setup before a test ran.
+    # pyproject declares requires-python >=3.9, so 3.9 is a supported floor we
+    # must keep testing rather than drop. 24.04 still ships it. Revisit when the
+    # floor rises above 3.9.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.11", "3.13"]
