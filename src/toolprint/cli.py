@@ -14,8 +14,8 @@ import json
 import sys
 from pathlib import Path
 
-from . import (TOOL_NAME, __version__, baseline as baseline_mod, bundle, connect,
-               context, demo, discover, drift, registry)
+from . import (TOOL_NAME, __version__, baseline as baseline_mod, bundle, canonical,
+               connect, context, demo, discover, drift, registry)
 from . import effects
 from .findings import engine, library
 from .render import findings_json, html as html_render, jsonout, sarif, text
@@ -463,6 +463,21 @@ def cmd_check(args: argparse.Namespace) -> int:
                 document.get("heuristics_version"), effects.HEURISTICS_VERSION, TOOL_NAME))
         return EXIT_NO_BASELINE
 
+    # A baseline written before canonical_version existed predates 0.4.0, where
+    # the fingerprint bytes changed; treat a missing value as version 1.
+    baseline_canonical = document.get("canonical_version", 1)
+    if baseline_canonical != canonical.CANONICAL_VERSION:
+        # The hashing itself changed, so every stored fingerprint moved even
+        # though no server did. Indistinguishable from real drift without this
+        # guard, so treat it as a re-approval event, exactly like heuristics.
+        sys.stderr.write(
+            "Baseline was written with canonical version {}; this build uses {}.\n"
+            "Tool fingerprints may differ for reasons unrelated to the servers\n"
+            "(a canonicaliser correction, not tampering).\n"
+            "Review and re-run `{} baseline`.\n".format(
+                baseline_canonical, canonical.CANONICAL_VERSION, TOOL_NAME))
+        return EXIT_NO_BASELINE
+
     inventory, contexts, proceeded = _collect_live(args)
     if not proceeded:
         return EXIT_OK
@@ -599,6 +614,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
             servers[identity] = record
         document["generator"] = "toolprint/{}".format(__version__)
         document["heuristics_version"] = effects.HEURISTICS_VERSION
+        document["canonical_version"] = canonical.CANONICAL_VERSION
         # The refreshed records were captured here, so the platform stamp has to
         # move with them. Leaving the old value would make a baseline refreshed
         # on Linux still claim it was taken on a Mac, defeating the check that
