@@ -28,6 +28,15 @@ from typing import Any, Dict, List, Optional, Tuple
 # Transport-layer keys that vary per response and say nothing about the tool.
 # ttlMs and cacheScope became REQUIRED on tools/list results in 2026-07-28, so
 # without this strip every single scan would report drift.
+#
+# MCP owns these names only on the result envelope and on a tool object's own
+# top level. A JSON Schema may legitimately declare an input named cacheScope,
+# ttlMs or _meta, and io.modelcontextprotocol/* is a valid property name too, so
+# strip_noise removes them at the TOP LEVEL of the object it is given and never
+# reaches down into a schema body. The callers hand it exactly the sub-object
+# whose top level MCP owns (a tool's description/annotations, or its
+# inputSchema/outputSchema) -- so top-level stripping cleans the envelope noise
+# a tool carried without erasing a parameter of the same name one level down.
 NOISE_KEYS = ("_meta", "ttlMs", "cacheScope")
 NOISE_PREFIXES = ("io.modelcontextprotocol/",)
 
@@ -173,15 +182,37 @@ def sha256_of(value: Any) -> str:
 # Structural normalisation
 # --------------------------------------------------------------------------
 
+def _is_noise(key: str) -> bool:
+    return key in NOISE_KEYS or any(key.startswith(p) for p in NOISE_PREFIXES)
+
+
 def strip_noise(value: Any) -> Any:
-    """Remove transport-layer keys wherever they appear."""
+    """Remove MCP transport keys from the TOP LEVEL only.
+
+    _meta / ttlMs / cacheScope / io.modelcontextprotocol/* are transport keys on
+    the tools/list result envelope and on a tool object's own top level. Below
+    that -- inside a tool's inputSchema/outputSchema -- the same strings are
+    ordinary JSON Schema content: a tool may declare an input named cacheScope,
+    and that parameter must survive fingerprinting or drift goes blind to it.
+
+    So this strips the handed-in object's own keys and then recurses WITHOUT
+    stripping, preserving every nested name. Callers pass exactly the sub-object
+    whose top level MCP owns (see the NOISE_KEYS note), so a tool's carried
+    envelope noise is still removed while its schema body is left intact.
+    """
     if isinstance(value, dict):
-        return {
-            k: strip_noise(v) for k, v in value.items()
-            if k not in NOISE_KEYS and not any(k.startswith(p) for p in NOISE_PREFIXES)
-        }
+        return {k: _descend(v) for k, v in value.items() if not _is_noise(k)}
     if isinstance(value, list):
-        return [strip_noise(item) for item in value]
+        return [_descend(item) for item in value]
+    return value
+
+
+def _descend(value: Any) -> Any:
+    """Copy structure below the top level, stripping nothing."""
+    if isinstance(value, dict):
+        return {k: _descend(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_descend(item) for item in value]
     return value
 
 

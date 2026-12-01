@@ -73,9 +73,20 @@ class TestStructuralNormalisation(unittest.TestCase):
                            "io.modelcontextprotocol/serverInfo": {}}),
             {"a": 1})
 
-    def test_noise_is_stripped_at_every_depth(self):
+    def test_noise_is_stripped_only_at_the_top_level(self):
+        # MCP owns _meta/ttlMs/cacheScope on the result envelope and the tool
+        # object's own top level, not inside a schema body. A nested key of the
+        # same name is schema content (e.g. a tool input named ttlMs) and must
+        # survive, or drift goes blind to that parameter.
         self.assertEqual(c.strip_noise({"o": {"p": [{"ttlMs": 1, "k": 2}]}}),
-                         {"o": {"p": [{"k": 2}]}})
+                         {"o": {"p": [{"ttlMs": 1, "k": 2}]}})
+
+    def test_tool_input_named_like_a_transport_key_survives(self):
+        schema = {"type": "object",
+                  "properties": {"cacheScope": {"type": "string"},
+                                 "_meta": {"type": "object"},
+                                 "ttlMs": {"type": "number"}}}
+        self.assertEqual(c.strip_noise(schema), schema)
 
     def test_nulls_are_dropped(self):
         self.assertEqual(c.drop_nulls({"a": 1, "b": None}), {"a": 1})
