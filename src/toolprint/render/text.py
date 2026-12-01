@@ -39,6 +39,7 @@ AUTH_LABEL = {
 }
 STATUS_LABEL = {
     "ok": "ok",
+    "incomplete": "incomplete (tool list truncated)",
     "auth_required": "auth required",
     "unreachable": "unreachable",
     "error": "error",

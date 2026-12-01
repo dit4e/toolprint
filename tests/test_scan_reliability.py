@@ -91,18 +91,18 @@ class TestIncompleteScanIsDetectable(unittest.TestCase):
         t = FakeTransport(pages)
         result = protocol.list_tools(t, "legacy", "2025-11-25", 5.0)
 
-        # Current code returns a bare list with no completeness signal. The fix
-        # must expose that the backstop was hit (e.g. a `complete`/`truncated`
-        # flag on the return, or a raised error) so a consumer never treats a
-        # truncated page set as the whole surface.
+        # The result must expose that the backstop was hit so a consumer never
+        # treats a truncated page set as the whole surface. It still behaves as
+        # a list of the tools gathered so far.
         self.assertTrue(
-            hasattr(result, "complete") or isinstance(result, tuple),
+            hasattr(result, "complete"),
             "list_tools gives no way to tell a truncated scan from a full one; "
-            "it hit the %d-page backstop yet returns a plain list reported as ok"
+            "it hit the %d-page backstop yet reports no completeness signal"
             % protocol.MAX_PAGES,
         )
-        complete = result.complete if hasattr(result, "complete") else result[1]
-        self.assertFalse(complete, "backstop was hit; scan is not complete")
+        self.assertFalse(result.complete, "backstop was hit; scan is not complete")
+        self.assertEqual(len(result), protocol.MAX_PAGES,
+                         "it should still return every page it did collect")
 
     def test_cursor_loop_signals_incompleteness(self):
         # A server that repeats a cursor: list_tools breaks ("take what we
@@ -113,11 +113,33 @@ class TestIncompleteScanIsDetectable(unittest.TestCase):
         ]
         t = FakeTransport(pages)
         result = protocol.list_tools(t, "legacy", "2025-11-25", 5.0)
-        complete = (result.complete if hasattr(result, "complete")
-                    else result[1] if isinstance(result, tuple) else True)
         self.assertFalse(
-            complete,
+            getattr(result, "complete", True),
             "a looping cursor yields a partial tool set reported as complete",
+        )
+
+    def test_fetch_records_incomplete_not_ok(self):
+        # The consequence that protects a downstream consumer: when the listing
+        # is partial, fetch() must record fetch_status "incomplete", never "ok".
+        from unittest import mock
+        from toolprint.model import Server
+
+        server = Server(name="s", client="c", scope="user", scope_detail=None,
+                        source_path="x", transport="http",
+                        url="http://example.invalid/mcp")
+        partial = protocol.ToolList([_tool("a")], complete=False,
+                                    reason="stopped at the backstop")
+        with mock.patch.object(protocol, "build_transport", return_value=FakeTransport([])), \
+             mock.patch.object(protocol, "negotiate", return_value=("legacy", "2025-11-25")), \
+             mock.patch.object(protocol, "initialize_legacy", return_value="2025-11-25"), \
+             mock.patch.object(protocol, "server_info", return_value=None), \
+             mock.patch.object(protocol, "list_tools", return_value=partial):
+            protocol.fetch(server, timeout=1.0)
+
+        self.assertEqual(
+            "incomplete", server.fetch_status,
+            "a truncated listing was recorded as a clean scan; a later diff "
+            "against a full baseline would report the unseen tools as removed",
         )
 
 

@@ -63,6 +63,26 @@ CLIENT_INFO = {"name": TOOL_NAME, "version": __version__}
 MAX_PAGES = 50  # pagination backstop; a server looping cursors must not hang us
 
 
+class ToolList(list):
+    """The tools from tools/list, plus whether the listing was exhausted.
+
+    Subclasses list so every existing consumer (iteration, len, indexing,
+    ``server.tools = list_tools(...)``) keeps working unchanged. ``complete`` is
+    False when pagination stopped before the server ran out of pages -- the
+    MAX_PAGES backstop was hit, or a cursor repeated -- so a partial surface is
+    never mistaken for the whole one. ``reason`` names why, for the fetch detail.
+    """
+
+    def __new__(cls, tools=(), complete=True, reason=None):
+        self = super().__new__(cls, tools)
+        return self
+
+    def __init__(self, tools=(), complete=True, reason=None):
+        super().__init__(tools)
+        self.complete = complete
+        self.reason = reason
+
+
 def meta(version: str = PROTOCOL_VERSION) -> Dict[str, Any]:
     return {
         "_meta": {
@@ -189,8 +209,14 @@ def initialize_legacy(transport: Transport, version: str, timeout: float,
     )
 
 
-def list_tools(transport: Transport, era: str, version: str, timeout: float) -> List[Dict[str, Any]]:
-    """Retrieve tools/list, following pagination cursors."""
+def list_tools(transport: Transport, era: str, version: str, timeout: float) -> "ToolList":
+    """Retrieve tools/list, following pagination cursors.
+
+    Returns a ToolList. It is complete only when the server signalled the end of
+    pagination (no nextCursor). If the MAX_PAGES backstop is reached with a
+    cursor still outstanding, or a cursor repeats, the listing is partial and
+    ``complete`` is False -- the caller must not record such a scan as ok.
+    """
     tools: List[Dict[str, Any]] = []
     cursor: Optional[str] = None
     seen_cursors = set()
@@ -214,12 +240,20 @@ def list_tools(transport: Transport, era: str, version: str, timeout: float) -> 
 
         cursor = result.get("nextCursor")
         if not cursor or not isinstance(cursor, str):
-            break
+            return ToolList(tools, complete=True)  # server exhausted pagination
         if cursor in seen_cursors:
-            break  # server is looping; take what we have
+            # server is looping; take what we have, but say it is partial
+            return ToolList(
+                tools, complete=False,
+                reason="pagination cursor repeated after {} pages".format(len(seen_cursors) + 1),
+            )
         seen_cursors.add(cursor)
 
-    return tools
+    # Fell out of the loop with a cursor still pending: the backstop truncated us.
+    return ToolList(
+        tools, complete=False,
+        reason="stopped at the {}-page pagination backstop with more pages pending".format(MAX_PAGES),
+    )
 
 
 def build_transport(server: Server, cwd: Optional[str] = None) -> Transport:
@@ -266,8 +300,15 @@ def fetch(server: Server, timeout: float = 15.0, cwd: Optional[str] = None,
             server.server_name = info.get("name") if isinstance(info.get("name"), str) else None
             server.server_version = (
                 info.get("version") if isinstance(info.get("version"), str) else None)
-        server.tools = list_tools(transport, era, version, timeout)
-        server.fetch_status = "ok"
+        listing = list_tools(transport, era, version, timeout)
+        server.tools = listing
+        if getattr(listing, "complete", True):
+            server.fetch_status = "ok"
+        else:
+            # A partial listing must not read as a clean scan: a later diff
+            # against a full baseline would report the unseen tools as removed.
+            server.fetch_status = "incomplete"
+            server.fetch_detail = getattr(listing, "reason", None) or "tool list truncated"
     except TransportError as exc:
         server.fetch_status = exc.status
         server.fetch_detail = exc.detail
