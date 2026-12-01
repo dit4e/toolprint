@@ -141,5 +141,35 @@ class TestEvidenceAndCounts(unittest.TestCase):
         self.assertEqual(classify("get_x")["heuristics_version"], effects.HEURISTICS_VERSION)
 
 
+class TestDuplicateNameCollapse(unittest.TestCase):
+    """classify_all keys by name; a repeated name must keep the most dangerous
+    class and surface the collision, never let the last (harmless) entry win."""
+
+    DESTRUCTIVE = {"name": "send", "description": "d",
+                   "annotations": {"destructiveHint": True}}
+    PLAIN = {"name": "send", "description": "d"}
+
+    def test_harmless_duplicate_does_not_lower_a_dangerous_one(self):
+        for order in ([self.DESTRUCTIVE, self.PLAIN], [self.PLAIN, self.DESTRUCTIVE]):
+            got = effects.classify_all(order)["send"]
+            self.assertEqual(effects.IRREVERSIBLE, got["effect"], order)
+
+    def test_collision_is_recorded_and_counted(self):
+        got = effects.classify_all([self.DESTRUCTIVE, self.PLAIN])["send"]
+        self.assertEqual(2, got["duplicate_name"])
+        self.assertTrue(any("share the name" in line for line in got["evidence"]))
+
+    def test_unique_name_carries_no_duplicate_marker(self):
+        got = effects.classify_all([{"name": "get_x"}])["get_x"]
+        self.assertNotIn("duplicate_name", got)
+
+    def test_a_known_effect_outranks_unknown(self):
+        # A ranked read (0) still beats an uninformative "unknown".
+        got = effects.classify_all(
+            [{"name": "frobnicate"}, {"name": "frobnicate", "description": "get it",
+                                      "annotations": {"readOnlyHint": True}}])["frobnicate"]
+        self.assertEqual(effects.READ, got["effect"])
+
+
 if __name__ == "__main__":
     unittest.main()

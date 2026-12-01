@@ -227,12 +227,49 @@ def classify(tool: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def classify_all(tools: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Effect classification per tool name, in a stable order."""
+    """Effect classification per tool name, in a stable order.
+
+    A server may advertise two tools with the same name. The map is keyed by
+    name, so the entries collapse -- but the collapse must never *lower* the
+    effect. Keying last-wins meant a harmless second `send` (no annotations)
+    could overwrite a destructive first `send` and drag its class down to the
+    safe side, which is exactly the direction a review must not understate.
+
+    So when a name recurs, the kept entry is the most consequential of the
+    duplicates (ties keep the first seen), and it is marked `duplicate_name`
+    with a count, so the collision is surfaced rather than silently resolved.
+    `read`/`unknown` have no rank; a ranked effect always outranks `unknown`,
+    and `unknown` outranks nothing, so a known-dangerous duplicate wins over an
+    uninformative one.
+    """
+    def consequence(effect: str) -> int:
+        # unknown is not on the RANK scale; treat it as the lowest so any
+        # determined effect (including read=0) outranks "no determination".
+        return RANK.get(effect, -1)
+
     result: Dict[str, Dict[str, Any]] = {}
+    duplicates: Dict[str, int] = {}
     for tool in tools:
         name = tool.get("name")
-        if isinstance(name, str):
-            result[name] = classify(tool)
+        if not isinstance(name, str):
+            continue
+        info = classify(tool)
+        existing = result.get(name)
+        if existing is None:
+            result[name] = info
+            continue
+        duplicates[name] = duplicates.get(name, 1) + 1
+        # Keep the more consequential classification; on a tie keep the first.
+        if consequence(info["effect"]) > consequence(existing["effect"]):
+            result[name] = info
+
+    for name, count in duplicates.items():
+        info = result[name]
+        info["duplicate_name"] = count
+        note = ("{} tools share the name {!r}; showing the most consequential. "
+                "A client calling this name may reach any of them."
+                ).format(count, name)
+        info["evidence"] = list(info.get("evidence") or []) + [note]
     return result
 
 
