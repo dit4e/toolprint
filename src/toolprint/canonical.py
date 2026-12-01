@@ -70,7 +70,14 @@ def _escape(value: str) -> str:
 
 
 def _number(value: Any) -> str:
-    """ECMAScript Number::toString, which JCS defers to."""
+    """ECMAScript Number::toString, which JCS (RFC 8785) defers to.
+
+    Python's repr() is NOT this format: repr(0.00001) == '1e-05', but
+    Number::toString requires '0.00001'. The two disagree on when to use
+    exponential notation (ES uses decimal form for exponents in -6..21), so a
+    canonicaliser built on repr() hashes small decimals differently from every
+    conforming implementation. We implement the ES algorithm directly.
+    """
     if isinstance(value, bool):  # bool is a subclass of int; check it first
         return "true" if value else "false"
     if isinstance(value, int):
@@ -79,10 +86,54 @@ def _number(value: Any) -> str:
         raise ValueError("JCS cannot serialise non-finite numbers")
     if value == int(value) and abs(value) < 1e21:
         return str(int(value))
-    text = repr(value)
-    # Python writes 1e+21; ECMAScript writes 1e+21 too, but pads exponents
-    # differently in some builds. Normalise the exponent form.
-    return re.sub(r"e([+-])0*(\d)", r"e\1\2", text)
+    return _ecmascript_number(value)
+
+
+def _ecmascript_number(value: float) -> str:
+    """ECMAScript Number::toString for a finite non-integer-valued float.
+
+    Takes Python's shortest round-tripping digits (repr) and places the decimal
+    point per ES: given the significant digits `s` (length k) and `n`, the
+    position of the point relative to the first significant digit --
+      k <= n <= 21        -> s followed by n-k zeros
+      0  < n <= 21        -> s with the point inside it
+      -6 < n <= 0         -> "0." then -n zeros then s
+      otherwise           -> exponential, "d(.ddd)e±(n-1)"
+    """
+    if value == 0:  # covers 0.0 and -0.0 (ES prints both as "0")
+        return "0"
+    sign = "-" if value < 0 else ""
+    r = repr(abs(value))
+    if "e" in r:
+        mantissa, exp_text = r.split("e")
+        exp = int(exp_text)
+    else:
+        mantissa, exp = r, 0
+    if "." in mantissa:
+        int_part, frac_part = mantissa.split(".")
+    else:
+        int_part, frac_part = mantissa, ""
+
+    int_sig = int_part.lstrip("0")
+    if int_sig:
+        n = len(int_sig) + exp
+    else:  # value < 1: count the leading zeros in the fraction
+        frac_zeros = len(frac_part) - len(frac_part.lstrip("0"))
+        n = -frac_zeros + exp
+
+    s = (int_part + frac_part).lstrip("0").rstrip("0") or "0"
+    k = len(s)
+
+    if k <= n <= 21:
+        return sign + s + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + s[:n] + "." + s[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * (-n) + s
+    exponent = n - 1
+    exp_sign = "+" if exponent >= 0 else "-"
+    body = s if k == 1 else s[0] + "." + s[1:]
+    return sign + body + "e" + exp_sign + str(abs(exponent))
 
 
 def _sort_key(key: str) -> Tuple[int, ...]:
@@ -134,11 +185,22 @@ def strip_noise(value: Any) -> Any:
     return value
 
 
+# JSON Schema keywords where an explicit null is a constraint, not an absent
+# optional. `const: null` requires the value BE null; `default: null` supplies
+# null; `examples: [null]` is already a list item and never dropped. Dropping
+# these would make a change to the allowed value set invisible to the hash.
+SEMANTIC_NULL_KEYS = frozenset({"const", "default"})
+
+
 def drop_nulls(value: Any) -> Any:
     """Drop null-valued keys. An absent optional key and an explicitly null one
-    describe the same tool, and servers differ on which they send."""
+    describe the same tool, and servers differ on which they send -- EXCEPT
+    where null is itself a schema constraint (see SEMANTIC_NULL_KEYS)."""
     if isinstance(value, dict):
-        return {k: drop_nulls(v) for k, v in value.items() if v is not None}
+        return {
+            k: drop_nulls(v) for k, v in value.items()
+            if v is not None or k in SEMANTIC_NULL_KEYS
+        }
     if isinstance(value, list):
         return [drop_nulls(item) for item in value]
     return value
