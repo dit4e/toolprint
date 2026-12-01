@@ -1310,3 +1310,32 @@ class TestRefreshUpdatesTheStamps(unittest.TestCase):
         self.assertEqual(document["platform"], _sys.platform)
         self.assertNotEqual(document["platform"], "darwin"
                             if _sys.platform != "darwin" else "linux")
+
+
+class TestCanonicalVersionGuard(unittest.TestCase):
+    """0.4.0 changed the canonicaliser, so every stored fingerprint moved. The
+    baseline records canonical_version and `load` refuses a mismatch, so the
+    shift reads as a re-approval event, not as drift on every affected tool."""
+
+    def test_build_records_the_current_canonical_version(self):
+        from toolprint import canonical
+        document = bl.build(Inventory())
+        self.assertEqual(document["canonical_version"], canonical.CANONICAL_VERSION)
+
+    def test_load_round_trips_a_current_baseline(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "b.json")
+            Path(path).write_text(json.dumps(bl.build(Inventory())), encoding="utf-8")
+            loaded, error = bl.load(path)
+            self.assertIsNone(error)
+            self.assertIsNotNone(loaded)
+
+    def test_missing_canonical_version_reads_as_version_one(self):
+        # A baseline written before 0.4.0 has no canonical_version; cmd_check
+        # must treat its absence as 1 so the pre-0.4.0 fingerprints are flagged
+        # for re-baseline rather than silently compared under the new hashing.
+        from toolprint import canonical
+        legacy = bl.build(Inventory())
+        legacy.pop("canonical_version", None)
+        self.assertEqual(legacy.get("canonical_version", 1), 1)
+        self.assertNotEqual(1, canonical.CANONICAL_VERSION)

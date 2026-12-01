@@ -25,6 +25,21 @@ import hashlib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+# The version of the canonicalisation itself -- the five pipeline steps above and
+# the RFC 8785 serialiser. Bump it whenever a change alters the BYTES a given
+# tool canonicalises to, because every stored fingerprint then moves even though
+# no server changed. Like HEURISTICS_VERSION in effects.py, a bump is a
+# re-approval event, not drift: `check` refuses a baseline written under a
+# different value and asks for a re-baseline, so a canonicaliser correction can
+# never be mistaken for a tool being tampered with.
+#
+#   1 -> 2  (toolprint 0.4.0): RFC 8785 number form for small decimals
+#           (0.00001 was "1e-5", now "0.00001"); const/default null kept as a
+#           constraint instead of dropped; transport-noise keys (_meta/ttlMs/
+#           cacheScope/io.modelcontextprotocol/*) stripped at the top level only,
+#           so a schema property of that name survives. See CHANGELOG / PRs #4,#5.
+CANONICAL_VERSION = 2
+
 # Transport-layer keys that vary per response and say nothing about the tool.
 # ttlMs and cacheScope became REQUIRED on tools/list results in 2026-07-28, so
 # without this strip every single scan would report drift.

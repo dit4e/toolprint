@@ -160,6 +160,11 @@ def build(inventory: Inventory, approved_by: Optional[str] = None,
         # otherwise be indistinguishable from real drift. A bump is a re-approval
         # event, not a finding.
         ("heuristics_version", effects.HEURISTICS_VERSION),
+        # Same contract for the canonicaliser: a change to how a tool hashes moves
+        # every stored fingerprint. Recorded so `check` can tell a canonicaliser
+        # correction from real drift and ask for a re-baseline instead of crying
+        # wolf on every affected tool.
+        ("canonical_version", canonical.CANONICAL_VERSION),
         ("created_at", stamp),
         # Some servers describe themselves differently per platform:
         # desktop-commander's start_process embeds "Running on macOS. Default
